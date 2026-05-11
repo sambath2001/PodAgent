@@ -1,0 +1,36 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+dist/
+build/
+
+# Data – keep folder structure but not actual files
+data/audio/*
+data/transcripts/*
+data/faiss_index/*
+!data/audio/.gitkeep
+!data/transcripts/.gitkeep
+!data/faiss_index/.gitkeep
+
+# Whisper / ML model caches
+*.pt
+*.bin
+.cache/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Env / secrets
+.env
+*.env
+
+# macOS
+.DS_Store
+
+# IDEs
+.vscode/
+.idea/
