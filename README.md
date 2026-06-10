@@ -1,259 +1,102 @@
 # PodAgent
 
-An agentic podcast summarisation and Q&A system.  Drop in an MP3, get a
-detailed summary, and interrogate the episode through a conversational AI
-agent — all running **100 % locally** (except the optional GPT-3.5 evaluation
-step).
+Drop in a podcast MP3, get a summary, and ask questions about it. Everything runs locally on your machine using Whisper, FAISS, and LLaMA 3.1 via Ollama.
 
 ```
-Audio file (MP3/WAV)
-      │
-      ▼
-  transcribe.py  ──► Whisper medium  ──► data/transcripts/*.txt
-      │
-      ▼
-  chunker.py     ──► RecursiveCharacterTextSplitter (500 tok / 50 overlap)
-                 ──► sentence-transformers (all-MiniLM-L6-v2)
-                 ──► List[EmbeddedChunk]
-      │
-      ▼
-  retriever.py   ──► faiss.IndexFlatIP  ──► data/faiss_index/
-      │
-      ▼
-  agent.py       ──► Ollama LLaMA 3.1 8B + ReAct loop
-                 ──► answers / summaries
-      │
-      ▼
-  evaluate.py    ──► ROUGE + BERTScore + GPT-3.5 judge
+episode.mp3
+    |
+    v
+transcribe.py   (Whisper medium)       -> data/transcripts/episode.txt
+    |
+    v
+chunker.py      (sentence-transformers) -> embedded chunks
+    |
+    v
+retriever.py    (FAISS index)           -> data/faiss_index/
+    |
+    v
+agent.py        (LLaMA 3.1 8B + ReAct) -> answers your questions
 ```
 
----
+## Setup
 
-## Prerequisites
+You need these installed before anything else:
 
-| Dependency | Install |
-|------------|---------|
-| Python 3.11+ | `brew install python` |
-| ffmpeg | `brew install ffmpeg` |
-| Ollama | [ollama.com](https://ollama.com) |
-| LLaMA 3.1 8B | `ollama pull llama3.1:8b` |
+- Python 3.11
+- ffmpeg: `brew install ffmpeg`
+- Ollama: download from ollama.com, then run `ollama pull llama3.1:8b`
 
-For GPU-accelerated Whisper and embeddings, install the CUDA build of PyTorch
-before the other requirements:
+Then clone and install:
 
 ```bash
-pip install torch --index-url https://download.pytorch.org/whl/cu121
-```
-
----
-
-## Installation
-
-```bash
-git clone <repo-url>
-cd podagent
-python -m venv .venv && source .venv/bin/activate
+git clone https://github.com/sambath2001/PodAgent.git
+cd PodAgent
+python3.11 -m venv venv
+source venv/bin/activate
 pip install -r requirements.txt
 ```
 
----
+## How to use it
 
-## Quick Start
-
-### 1 — Transcribe a podcast
-
+**Step 1 - Transcribe your podcast:**
 ```bash
-python src/transcribe.py path/to/episode.mp3 --model medium
-# Writes: data/transcripts/episode.txt
+python src/transcribe.py data/audio/episode.mp3
 ```
 
-### 2 — Build the FAISS index
-
+**Step 2 - Build the search index:**
 ```bash
 python src/retriever.py build data/transcripts/episode.txt
-# Writes: data/faiss_index/index.faiss + metadata.pkl
 ```
 
-### 3 — Ask a question (agentic RAG)
-
+**Step 3 - Ask questions:**
 ```bash
-python src/agent.py "What are the main takeaways about AI safety?"
+python src/agent.py "What are the main topics discussed?"
 ```
 
-### 4 — Generate a summary
-
+**Or get a summary:**
 ```bash
 python src/agent.py --summarise
 ```
 
-### 5 — Evaluate against GPT-3.5
+## How it works
+
+**Transcription:** Whisper converts the audio to text and saves it as a .txt file.
+
+**Chunking + Embedding:** The transcript gets split into 500-token overlapping chunks. Each chunk is converted into a vector (list of numbers representing its meaning) using sentence-transformers.
+
+**FAISS Index:** All the chunk vectors get stored in a FAISS index on disk. When you ask a question, your question also gets converted to a vector, and FAISS finds the chunks with the closest meaning.
+
+**Agent:** A LangChain ReAct agent takes your question, searches the index, reads the relevant chunks, and uses LLaMA to write an answer. If the first search doesn't give enough context, the agent searches again with a more specific query before answering.
+
+## Evaluating answers
+
+If you want to compare PodAgent's answers against GPT-3.5:
 
 ```bash
 export OPENAI_API_KEY=sk-...
-python src/evaluate.py \
-  "What did the guest say about scaling laws?" \
-  "The guest argued that scaling laws will continue to hold for at least another decade."
+python src/evaluate.py "your question here" "podagent answer here"
 ```
 
----
+This scores the answer using ROUGE, BERTScore, and a GPT coherence rating out of 10.
 
-## Module Reference
+## Project structure
 
-### `src/transcribe.py`
-
-Runs OpenAI Whisper on an audio file and writes the plain-text transcript.
-
-```python
-from src.transcribe import transcribe_audio
-
-path = transcribe_audio("episode.mp3", model_size="medium")
 ```
-
-**CLI flags:** `--model`, `--output-dir`, `--language`, `--temperature`
-
----
-
-### `src/chunker.py`
-
-Splits a transcript into overlapping windows and embeds each one.
-
-```python
-from src.chunker import process_transcript
-
-chunks = process_transcript("data/transcripts/episode.txt")
-# chunks: List[EmbeddedChunk]
+podagent/
+├── data/
+│   ├── audio/          # put your mp3 files here
+│   ├── transcripts/    # whisper output
+│   └── faiss_index/    # saved vector index
+├── src/
+│   ├── transcribe.py
+│   ├── chunker.py
+│   ├── retriever.py
+│   ├── agent.py
+│   └── evaluate.py
+├── notebooks/
+│   └── demo.ipynb
+└── requirements.txt
 ```
-
-**Defaults:** 500-token windows, 50-token overlap, `all-MiniLM-L6-v2` embeddings.
-
----
-
-### `src/retriever.py`
-
-Builds and queries a FAISS semantic index.
-
-```python
-from src.retriever import PodcastRetriever
-from src.chunker import process_transcript
-
-# Build once
-r = PodcastRetriever()
-r.build_index(process_transcript("data/transcripts/episode.txt"))
-r.save()
-
-# Load and query
-r = PodcastRetriever.load()
-results = r.query("scaling laws", top_k=5)
-# results: List[Tuple[EmbeddedChunk, float]]
-```
-
-**CLI:**
-
-```bash
-python src/retriever.py build data/transcripts/episode.txt
-python src/retriever.py query "What is the guest's background?"
-```
-
----
-
-### `src/agent.py`
-
-LangChain ReAct agent with iterative retrieval.  The agent can call
-`podcast_search` up to 6 times per question, narrowing its query until it
-has enough context for a confident answer.
-
-```python
-from src.agent import build_agent, ask, summarise
-
-# Agentic Q&A
-executor = build_agent(verbose=True)
-answer = ask("What is the guest's view on AGI timelines?", executor)
-
-# Single-shot summary (faster)
-summary = summarise()
-```
-
-**CLI flags:** `--model`, `--top-k`, `--verbose`, `--summarise`, `--index-dir`
-
----
-
-### `src/evaluate.py`
-
-Scores a PodAgent answer against a GPT-3.5 reference on three axes:
-
-| Metric | Description |
-|--------|-------------|
-| ROUGE-1/2/L | Token-level n-gram overlap |
-| BERTScore F1 | Semantic similarity via `microsoft/deberta-xlarge-mnli` |
-| GPT coherence | 0–10 LLM-as-judge rating |
-
-```python
-from src.evaluate import compare_answers
-
-report = compare_answers(
-    question="What are the risks of large language models?",
-    pod_answer=pod_answer,
-    # ref_answer omitted → auto-generated by GPT-3.5
-)
-print(report)
-print(report.to_json())
-```
-
----
-
-## Architecture deep-dive
-
-### Retrieval
-
-Embeddings are produced with `all-MiniLM-L6-v2` (384-dim) and L2-normalised
-before insertion into `faiss.IndexFlatIP`.  Because the vectors are
-unit-length, inner-product search is equivalent to cosine similarity, giving
-scores in **[0, 1]** where 1 is a perfect match.
-
-### Agentic loop
-
-The agent uses the **ReAct** (Reasoning + Acting) framework.  On each step:
-
-1. **Thought** — the LLM decides whether it has enough context.
-2. **Action** — calls `podcast_search` with a refined query if not.
-3. **Observation** — the top-5 retrieved passages are fed back.
-4. Repeat up to `MAX_AGENT_ITERATIONS = 6`.
-5. **Final Answer** — synthesised from all observations.
-
-This allows the agent to iteratively narrow its retrieval strategy rather than
-relying on a single round-trip, significantly improving answer quality for
-complex multi-part questions.
-
-### Chunking strategy
-
-`RecursiveCharacterTextSplitter` tries to split at paragraph (`\n\n`), sentence
-(`. `), and word (` `) boundaries in that order, only splitting mid-token as a
-last resort.  The 50-token overlap ensures that key phrases spanning a chunk
-boundary are never lost.
-
----
-
-## Configuration
-
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `OLLAMA_MODEL` | `llama3.1:8b` | Ollama model tag |
-| `OLLAMA_BASE_URL` | `http://localhost:11434` | Ollama server URL |
-| `EMBED_MODEL_NAME` | `all-MiniLM-L6-v2` | sentence-transformers model |
-| `CHUNK_SIZE_TOKENS` | `500` | Target chunk size in tokens |
-| `CHUNK_OVERLAP_TOKENS` | `50` | Overlap between chunks |
-| `TOP_K` | `5` | Chunks retrieved per query |
-| `OPENAI_API_KEY` | *(env var)* | For GPT-3.5 reference + judge |
-
----
-
-## End-to-End Demo
-
-See [notebooks/demo.ipynb](notebooks/demo.ipynb) for an interactive walkthrough
-of the full pipeline, including visualisations of the retrieval scores and
-side-by-side comparison of PodAgent vs GPT-3.5.
-
----
 
 ## License
 
